@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Reflection;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
@@ -17,6 +18,12 @@ internal static class MobileShop
     private static byte[] html;
     private static DateTime lastPing = DateTime.MinValue;
     private static bool pinged = false;
+    private static Process browser = null;
+    private static string folderFile;
+    private static string externalFolder = "";
+    private static DateTime lastExternal = DateTime.MinValue;
+    private static string lastCopyText = "";
+    private static string lastError = "";
 
     [STAThread]
     private static void Main()
@@ -31,6 +38,8 @@ internal static class MobileShop
         string root = Path.Combine(local, "MobileShop");
         dataDir = Path.Combine(root, "data");
         backupDir = Path.Combine(root, "backups");
+        folderFile = Path.Combine(root, "folder.txt");
+        try { if (File.Exists(folderFile)) externalFolder = File.ReadAllText(folderFile).Trim(); } catch (Exception) { externalFolder = ""; }
         Directory.CreateDirectory(dataDir);
         Directory.CreateDirectory(backupDir);
 
@@ -67,15 +76,25 @@ internal static class MobileShop
         if (started)
         {
             DateTime begin = DateTime.UtcNow;
+            DateTime prev = DateTime.UtcNow;
             while (true)
             {
                 Thread.Sleep(1000);
+                DateTime now = DateTime.UtcNow;
                 lock (Lock)
                 {
-                    if (!pinged && (DateTime.UtcNow - begin).TotalSeconds > 90) break;
-                    if (pinged && (DateTime.UtcNow - lastPing).TotalSeconds > 150) break;
+                    if ((now - prev).TotalSeconds > 10) { lastPing = now; }
+                    prev = now;
+                    bool windowOpen = false;
+                    try { windowOpen = browser != null && !browser.HasExited; } catch (Exception) { windowOpen = false; }
+                    if (!windowOpen)
+                    {
+                        if (!pinged && (now - begin).TotalSeconds > 90) break;
+                        if (pinged && (now - lastPing).TotalSeconds > 150) break;
+                    }
                 }
             }
+            lock (Lock) { ExternalCopy(true); }
             try { listener.Stop(); } catch (Exception) { }
         }
     }
@@ -103,7 +122,7 @@ internal static class MobileShop
             ProcessStartInfo psi = new ProcessStartInfo(exe,
                 "--app=" + url + " --user-data-dir=\"" + profile + "\" --no-first-run --no-default-browser-check --start-maximized");
             psi.UseShellExecute = false;
-            Process.Start(psi);
+            browser = Process.Start(psi);
         }
         else
         {
@@ -140,6 +159,29 @@ internal static class MobileShop
             {
                 lock (Lock) { pinged = true; lastPing = DateTime.UtcNow; }
                 Reply(ctx, 200, "text/plain", new byte[0]);
+                return;
+            }
+            if (path == "/folder")
+            {
+                if (method == "PUT")
+                {
+                    string body;
+                    using (StreamReader sr = new StreamReader(ctx.Request.InputStream, Encoding.UTF8)) { body = sr.ReadToEnd().Trim(); }
+                    lock (Lock)
+                    {
+                        externalFolder = body;
+                        File.WriteAllText(folderFile, body);
+                        lastError = "";
+                        lastExternal = DateTime.MinValue;
+                        ExternalCopy(true);
+                    }
+                }
+                string json;
+                lock (Lock)
+                {
+                    json = "{\"path\":\"" + Esc(externalFolder) + "\",\"last\":\"" + Esc(lastCopyText) + "\",\"error\":\"" + Esc(lastError) + "\"}";
+                }
+                Reply(ctx, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
                 return;
             }
             if (path.StartsWith("/store/"))
@@ -193,6 +235,44 @@ internal static class MobileShop
         File.WriteAllBytes(tmp, body);
         if (File.Exists(file)) File.Replace(tmp, file, null);
         else File.Move(tmp, file);
+        if (key == "db" || key == "sim") ExternalCopy(false);
+    }
+
+    private static string Esc(string v)
+    {
+        if (v == null) return "";
+        return v.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " ");
+    }
+
+    private static void ExternalCopy(bool force)
+    {
+        if (string.IsNullOrEmpty(externalFolder)) return;
+        if (!force && (DateTime.UtcNow - lastExternal).TotalMinutes < 5) return;
+        try
+        {
+            Directory.CreateDirectory(externalFolder);
+            string dbFile = Path.Combine(dataDir, "db.bin");
+            if (!File.Exists(dbFile)) return;
+            string simFile = Path.Combine(dataDir, "sim.bin");
+            string sim = File.Exists(simFile) ? Encoding.UTF8.GetString(File.ReadAllBytes(simFile)) : "null";
+            if (sim.Trim().Length == 0) sim = "null";
+            string json = "{\"kind\":\"mobile-shop-manager\",\"version\":1,\"saved\":\"" + DateTime.Now.ToString("s", CultureInfo.InvariantCulture)
+                + "\",\"db\":\"" + Convert.ToBase64String(File.ReadAllBytes(dbFile)) + "\",\"simraw\":" + sim + "}";
+            UTF8Encoding noBom = new UTF8Encoding(false);
+            File.WriteAllText(Path.Combine(externalFolder, "MobileShop-latest.smbackup"), json, noBom);
+            File.WriteAllText(Path.Combine(externalFolder, "MobileShop-" + DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".smbackup"), json, noBom);
+            string[] all = Directory.GetFiles(externalFolder, "MobileShop-2*.smbackup");
+            Array.Sort(all);
+            for (int i = 0; i < all.Length - 30; i++) File.Delete(all[i]);
+            lastExternal = DateTime.UtcNow;
+            lastCopyText = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            lastError = "";
+        }
+        catch (Exception ex)
+        {
+            lastError = ex.Message;
+            lastExternal = DateTime.UtcNow;
+        }
     }
 
     private static void DailyBackup(string key, string file)
