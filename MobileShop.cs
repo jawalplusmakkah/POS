@@ -120,7 +120,7 @@ internal static class MobileShop
         {
             string profile = Path.Combine(root, "BrowserProfile");
             ProcessStartInfo psi = new ProcessStartInfo(exe,
-                "--app=" + url + " --user-data-dir=\"" + profile + "\" --no-first-run --no-default-browser-check --start-maximized");
+                "--app=" + url + " --user-data-dir=\"" + profile + "\" --no-first-run --no-default-browser-check --disable-background-mode --start-maximized");
             psi.UseShellExecute = false;
             browser = Process.Start(psi);
         }
@@ -158,6 +158,27 @@ internal static class MobileShop
             if (path == "/ping")
             {
                 lock (Lock) { pinged = true; lastPing = DateTime.UtcNow; }
+                Reply(ctx, 200, "text/plain", new byte[0]);
+                return;
+            }
+            if (path == "/info")
+            {
+                string dbf = Path.Combine(dataDir, "db.bin");
+                long size = 0;
+                string last = "";
+                if (File.Exists(dbf))
+                {
+                    FileInfo fi = new FileInfo(dbf);
+                    size = fi.Length;
+                    last = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                }
+                string info = "{\"dir\":\"" + Esc(dataDir) + "\",\"size\":" + size + ",\"last\":\"" + last + "\"}";
+                Reply(ctx, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(info));
+                return;
+            }
+            if (path == "/open-folder" && method == "POST")
+            {
+                try { Process.Start("explorer.exe", "\"" + dataDir + "\""); } catch (Exception) { }
                 Reply(ctx, 200, "text/plain", new byte[0]);
                 return;
             }

@@ -170,10 +170,9 @@ tfoot td{font-weight:700;background:#f7f9fb}
 .doc-preview .doc.t80{padding:4mm}
 
 @media print{
-  body *{visibility:hidden}
-  #printArea,#printArea *{visibility:visible}
-  #printArea{display:block;position:absolute;left:0;top:0;width:100%}
-  body{background:#fff}
+  html,body{background:#fff!important;margin:0!important;padding:0!important;height:auto!important;min-height:0!important;overflow:visible!important}
+  body > *:not(#printArea){display:none!important}
+  #printArea{display:block!important;position:static!important;width:auto!important;margin:0!important;padding:0!important}
   .doc-preview .doc{box-shadow:none}
 }
 
@@ -562,8 +561,8 @@ const __idb = {
 let __dirty = null, __live = null;
 function __saveSoon() { clearTimeout(__dirty); __dirty = setTimeout(__saveNow, 120); }
 function __saveStatus(ok, msg) { const el = document.getElementById('saveStamp'); if (!el) return; if (ok) { el.style.cssText = 'margin-left:10px;opacity:.85'; el.textContent = '✔ Saved ' + new Date().toLocaleTimeString(); } else { el.style.cssText = 'margin-left:10px;background:#b42318;color:#fff;padding:3px 8px;border-radius:6px;font-weight:700'; el.textContent = '⚠ NOT SAVED – ' + msg; } }
-async function __saveNow() { if (!__live || window.__noSave) return; clearTimeout(__dirty); __dirty = null; try { const b = __live.export(); __live.exec('PRAGMA foreign_keys = ON'); await __idb.put('db', b); __saveStatus(true); }
-  catch (e) { console.error('save failed', e); __saveStatus(false, __useFiles ? 'the software stopped. Close this window and open MobileShop.exe again (your last changes may need to be re-entered).' : 'the browser refused to store the data. Make a Backup now.'); clearTimeout(__dirty); __dirty = setTimeout(__saveNow, 5000); } }
+async function __saveNow() { if (!__live || window.__noSave) return; clearTimeout(__dirty); __dirty = null; let b = null; try { b = __live.export(); __live.exec('PRAGMA foreign_keys = ON'); await __idb.put('db', b); if (window.__hasPending) { window.__hasPending = false; __idbBrowser.put('pending_db', null).catch(() => {}); } __saveStatus(true); }
+  catch (e) { console.error('save failed', e); if (__useFiles && b) { try { await __idbBrowser.put('pending_db', b); window.__hasPending = true; } catch (e2) { /* ignore */ } } __saveStatus(false, __useFiles ? 'the software stopped. Close this window and open MobileShop.exe again (your last changes may need to be re-entered).' : 'the browser refused to store the data. Make a Backup now.'); clearTimeout(__dirty); __dirty = setTimeout(__saveNow, 5000); } }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && __dirty) __saveNow(); });
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }
 window.addEventListener('pagehide', () => { if (__dirty) __saveNow(); });
@@ -610,6 +609,7 @@ const __shims = {
 async function __startDemo() {
   __SQL = await initSqlJs();
   try { window.__dbBytes = await __idb.get('db'); } catch (e) { alert('This browser blocks local storage, so data cannot be saved. Please open the file in Google Chrome or Microsoft Edge.'); }
+  if (__useFiles) { try { const pend = await __idbBrowser.get('pending_db'); if (pend && pend.length) { window.__dbBytes = pend; window.__hasPending = true; } } catch (e) { /* ignore */ } }
   const fresh = !window.__dbBytes;
   if (fresh) { let pw = ''; while (pw.length < 6) { const x = prompt('First start: create the owner password (at least 6 characters).\nYou will sign in with the username: admin'); pw = x === null ? '' : x; } __process.env.ADMIN_PASSWORD = pw; }
   __req('server'); // registers all routes
@@ -4529,7 +4529,11 @@ function showDocument(title, build, defaultSize, extra) {
 function printNode(node, size) {
   const area = $('#printArea'); const cl_ = node.cloneNode(true); cl_.querySelectorAll('.no-print').forEach(e => e.remove()); clear(area).append(cl_);
   let style = $('#pageStyle'); if (!style) { style = h('style', { id: 'pageStyle' }); document.head.append(style); }
-  style.textContent = String(size).startsWith('@page') ? size : /^t\d+$/.test(size) ? '@page{size:' + size.slice(1) + 'mm auto;margin:2mm}' : '@page{size:A4;margin:10mm}';
+  const sz_ = String(size); let css_;
+  if (sz_.startsWith('@page')) css_ = sz_;
+  else if (/^t\d+$/.test(sz_)) { const w_ = +sz_.slice(1); area.style.cssText = 'display:block;position:absolute;left:-9999px;top:0;width:' + w_ + 'mm'; const hmm_ = Math.max(40, Math.ceil(area.scrollHeight * 25.4 / 96) + 8); area.style.cssText = ''; css_ = '@page{size:' + w_ + 'mm ' + hmm_ + 'mm;margin:0}'; }
+  else css_ = '@page{size:A4;margin:10mm}';
+  style.textContent = css_;
   if (window.__printing) return; window.__printing = true; setTimeout(() => { window.print(); setTimeout(() => { window.__printing = false; }, 1500); }, 80);
 }
 
@@ -4554,7 +4558,7 @@ function a4Layout(d, st, sa, on, title, cols) {
   const sellerBox = party(B('Seller', '', sa), [h('div', { class: 'a4-nm' }, st.business_name || 'Shop'), sa && st.business_name_ar ? h('div', { class: 'a4-nm ar', dir: 'rtl' }, st.business_name_ar) : null,
     st.business_address ? h('div', { class: 'a4-ad' }, st.business_address) : null, sa && st.business_address_ar ? h('div', { class: 'a4-ad ar', dir: 'rtl' }, st.business_address_ar) : null,
     L(B('Phone', '', sa), st.business_phone), on ? L(B('VAT No', '', sa), st.vat_number) : null, on ? L(B('CR No', '', sa), st.crn) : null]);
-  const buyerBox = party(B('Bill to', '', sa), [h('div', { class: 'a4-nm' }, s.buyer_name || s.customer || B('Walk-in customer', '', sa)), L(B('Phone', '', sa), s.customer_phone), L(B('VAT No', '', sa), s.buyer_vat), L(B('Address', '', sa), s.buyer_address)]);
+  const buyerBox = party(B('Bill to', '', sa), [h('div', { class: 'a4-nm' }, s.buyer_name || s.customer || B('Walk-in customer', '', sa)), L(B('Phone', '', sa), s.customer_phone), L(B('Address', '', sa), s.buyer_address)]);
   const ret = d.returns.reduce((a, r) => a + r.total_refund_value, 0);
   const totals = h('div', { class: 'a4-tot' },
     sumRow(on ? B('Total', '', sa) : B('Subtotal', '', sa), money(s.subtotal)), on ? sumRow(`VAT ${st.vat_percent || ''}%` + (sa ? '' : ''), money(s.tax)) : null,
@@ -4596,9 +4600,9 @@ async function invoiceDoc(saleId) {
     const doc = h('div', { class: 'doc ' + size + (sa ? ' bi' : '') }, docHeader(st), h('div', { class: 'title' }, title),
       size === 'a4' ? h('div', { class: 'metaboxes' },
         h('div', { class: 'mbox' }, h('h4', null, B('Invoice details', '', sa)), kv(B('Invoice No', '', sa), s.invoice_no), kv(B('Date', '', sa), fmtDate(s.date) + ' ' + (s.created_at || '').slice(11, 16)), on ? kv(B('Invoice type', '', sa), s.invoice_kind === 'standard' ? B('Standard', '', sa) : B('Simplified', '', sa)) : null),
-        h('div', { class: 'mbox' }, h('h4', null, B('Customer', '', sa)), kv(B('Name', '', sa), s.buyer_name || s.customer || B('Walk-in customer', '', sa)), kv(B('Phone', '', sa), s.customer_phone || '-'), s.buyer_vat ? kv(B('VAT No', '', sa), s.buyer_vat) : null, s.buyer_address ? kv(B('Address', '', sa), s.buyer_address) : null)) :
+        h('div', { class: 'mbox' }, h('h4', null, B('Customer', '', sa)), kv(B('Name', '', sa), s.buyer_name || s.customer || B('Walk-in customer', '', sa)), kv(B('Phone', '', sa), s.customer_phone || '-'), s.buyer_address ? kv(B('Address', '', sa), s.buyer_address) : null)) :
       h('div', { class: 'meta' }, kv(B('Invoice No', '', sa), s.invoice_no), kv(B('Date', '', sa), fmtDate(s.date) + ' ' + (s.created_at || '').slice(11, 16)), kv(B('Customer', '', sa), s.buyer_name || s.customer || B('Walk-in customer', '', sa)),
-        kv(B('Phone', '', sa), s.customer_phone || '-'), s.buyer_vat ? kv(B('Customer VAT No', '', sa), s.buyer_vat) : null, s.buyer_address ? kv(B('Address', '', sa), s.buyer_address) : null),
+        kv(B('Phone', '', sa), s.customer_phone || '-'), s.buyer_address ? kv(B('Address', '', sa), s.buyer_address) : null),
       table(cols, rows),
       vatSummaryBlock(d, on, sa), h('div', { class: 'totrow' }, String(size)[0] !== 't' && on && d.tax && d.tax.qr ? qrBox(d.tax.qr) : h('span'), h('div', { class: 'sum' },
         sumRow(on ? B('Total', String(size)[0] === 't' ? '' : '', sa) : B('Subtotal', '', sa), money(s.subtotal)), on ? sumRow(`VAT ${st.vat_percent || ''}%` + (sa ? (String(size)[0] === 't' ? '' : '') : ''), money(s.tax)) : null,
@@ -4849,7 +4853,7 @@ function newSale(el) {
   const submit = h('button', { class: 'btn primary', style: { width: '100%', padding: '12px', fontSize: '16px' }, onclick: async (e) => {
     if (!cart.length) return toast('Add at least one item', 'err');
     const cust = customer || (nameI.value.trim() || phoneI.value.trim() ? { name: nameI.value.trim(), phone: phoneI.value.trim() } : null);
-    const payload = { date: dateI.value, customer: cust, notes: noteI.value, buyer_vat: buyerVat.value.trim() || undefined, buyer_name: buyerName.value.trim() || undefined, buyer_address: buyerAddr.value.trim() || undefined,
+    const payload = { date: dateI.value, customer: cust, notes: noteI.value, 
       items: cart.map(c => ({ item_type: c.item_type, device_id: c.device_id, product_id: c.product_id, service_id: c.service_id, quantity: num(c.quantity), unit_price: num(c.unit_price), discount: num(c.discount) })), payments: pays.filter(p => num(p.amount) > 0).map(p => ({ method: p.method, amount: num(p.amount) })) };
     const r = await act(e.currentTarget, () => POST('/sales', payload), 'Sale saved'); if (r) { clear(el); newSale(el); invoiceDoc(r.id); }
   } }, 'Complete sale');
@@ -5136,7 +5140,7 @@ function purchaseReturnDialog(d, done) {
 async function purchaseReturnDoc(id) {
   const d = await GET('/purchase-returns/' + id); const st = d.settings; const r = d.ret; const sa = st.region === 'sa';
   showDocument(B('Supplier Debit Note', '', sa) + ' ' + r.return_no, (size) => h('div', { class: 'doc ' + size + (sa ? ' bi' : '') }, docHeader(st), h('div', { class: 'title' }, B('Supplier Debit Note', '', sa)),
-    h('div', { class: 'meta' }, kv(B('Debit note No', '', sa), r.return_no), kv(B('Date', '', sa), r.date), kv(B('Supplier', '', sa), d.supplier.name), kv(B('Supplier VAT No', '', sa), d.purchase.supplier_vat || '-'),
+    h('div', { class: 'meta' }, kv(B('Debit note No', '', sa), r.return_no), kv(B('Date', '', sa), r.date), kv(B('Supplier', '', sa), d.supplier.name), 
       kv(B('Original supplier invoice', '', sa), d.purchase.reference || '#' + d.purchase.id), kv(B('Reason', '', sa), r.reason)),
     table([{ label: B('Description', '', sa), key: 'description' }, { label: B('Qty', '', sa), num: true, key: 'quantity' }, { label: B('Net', '', sa), num: true, render: i => money(i.net, true) }, { label: B('VAT', '', sa), num: true, render: i => money(i.vat_amount, true) }, { label: B('Total', '', sa), num: true, render: i => money(i.net + i.vat_amount, true) }], d.items),
     h('div', { class: 'sum', style: { marginTop: '8px' } }, sumRow(B('Total', '', sa), money(r.net)), sumRow(B('VAT', '', sa), money(r.vat_amount)), sumRow(B('Credit from supplier', '', sa), money(r.total), 'g'))));
@@ -5879,6 +5883,7 @@ PAGES.accounts = async (el) => {
 'use strict';
 const LABEL_SIZES = {
   '50x30': { w: 50, h: 30, name: '50 × 30 mm roll', page: '@page{size:50mm 30mm;margin:0}', roll: true },
+  '50x25': { w: 50, h: 25, name: '50 × 25 mm roll', page: '@page{size:50mm 25mm;margin:0}', roll: true },
   '40x25': { w: 40, h: 25, name: '40 × 25 mm roll', page: '@page{size:40mm 25mm;margin:0}', roll: true }
 };
 // item: { code, title, sub, price, copies }
@@ -6146,7 +6151,12 @@ const _set2 = async (el) => { const lim = await GET('/sp/discount-limit').catch(
     const show = async () => { try { const d = await (await fetch('/folder')).json(); fi.value = d.path || ''; st_.textContent = d.path ? (d.error ? 'Last copy failed: ' + d.error : (d.last ? 'Last copy: ' + d.last : 'Folder saved. The first copy is made after your next change.')) : 'No extra backup folder set.'; } catch (e) { /* ignore */ } };
     el.append(h('div', { class: 'card mt' }, h('h3', null, 'Automatic backup copy (second place)'), h('div', { class: 'muted mb' }, 'Your data is copied here automatically (about every 5 minutes after a change and when you close the software). Use a USB drive or a Google Drive / OneDrive folder.'), h('div', { class: 'row' }, fi, h('button', { class: 'btn primary', onclick: async () => { try { const r = await (await fetch('/folder', { method: 'PUT', body: fi.value.trim() })).json(); toast(r.error ? 'Problem: ' + r.error : 'Saved and first copy made', r.error ? 'err' : 'ok'); show(); } catch (e) { toast(e.message, 'err'); } } }, 'Save & test')), st_)); show(); }
   };
-PAGES.settings = async (el, params) => { await _set0(el, params); await _set1(el); await _set2(el); const box = h('div', { class: 'card mt' }); el.append(box);
+const _set3 = async (el) => { let info = null; if (__useFiles) { try { info = await (await fetch('/info')).json(); } catch (e) { /* ignore */ } }
+  const card = h('div', { class: 'card mt' }, h('h3', null, 'Where is my data?'));
+  if (__useFiles) { card.append(h('div', null, info ? 'Data folder: ' + info.dir : 'The software cannot be reached right now.'), info ? h('div', { class: 'muted' }, 'Database file: ' + Math.round(info.size / 1024) + ' KB · last written ' + (info.last || '-')) : null, h('div', { class: 'row mt' }, h('button', { class: 'btn', onclick: () => fetch('/open-folder', { method: 'POST' }).catch(() => {}) }, 'Open data folder'), h('button', { class: 'btn', onclick: () => localBackup() }, 'Download a backup now'))); }
+  else { card.append(h('div', { class: 'muted mb' }, 'This copy keeps its data inside this browser (not in a visible folder). Do not clear the browser’s site data. For safe storage in a folder on this PC use the Windows software MobileShop.exe. Download a backup regularly.'), h('button', { class: 'btn', onclick: () => localBackup() }, 'Download a backup now')); }
+  el.append(card); };
+PAGES.settings = async (el, params) => { await _set0(el, params); await _set1(el); await _set2(el); await _set3(el); const box = h('div', { class: 'card mt' }); el.append(box);
   async function load() { const d = await GET('/payment-methods'); const nm = h('input', { placeholder: 'New payment method' });
     clear(box).append(h('h3', null, 'Payment methods'), ...d.methods.filter(m => m.active !== 0).map(m => h('div', { class: 'row mb' }, h('b', { class: 'grow' }, m.name), m.name.toLowerCase() === 'cash' ? h('span', { class: 'muted' }, 'default') : h('button', { class: 'btn sm danger', onclick: async () => { if (await confirmBox('Remove ' + m.name + '?')) { try { await api('DELETE', '/sp/pay-method/' + m.id); const a = await GET('/accounts'); S.methods = a.methods.map(x => x.name); load(); } catch (e) { toast(e.message, 'err'); } } } }, 'Remove'))),
       h('div', { class: 'row' }, nm, h('button', { class: 'btn primary', onclick: async (e) => { if (await act(e.currentTarget, () => POST('/sp/pay-method', { name: nm.value }), 'Added')) { const a = await GET('/accounts'); S.methods = a.methods.map(x => x.name); load(); } } }, 'Add'))); }
