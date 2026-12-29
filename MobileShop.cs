@@ -20,6 +20,7 @@ internal static class MobileShop
     private static bool pinged = false;
     private static Process browser = null;
     private static string folderFile;
+    private static string configFile;
     private static string externalFolder = "";
     private static DateTime lastExternal = DateTime.MinValue;
     private static string lastCopyText = "";
@@ -29,16 +30,18 @@ internal static class MobileShop
     private static void Main()
     {
         try { Run(); }
-        catch (Exception ex) { MessageBox.Show(ex.Message, "Mobile Shop Manager"); }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "JAWAL PLUS"); }
     }
 
     private static void Run()
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string root = Path.Combine(local, "MobileShop");
-        dataDir = Path.Combine(root, "data");
-        backupDir = Path.Combine(root, "backups");
+        Directory.CreateDirectory(root);
+        configFile = Path.Combine(root, "datadir.txt");
         folderFile = Path.Combine(root, "folder.txt");
+        dataDir = ChooseDataDir(root);
+        backupDir = Path.Combine(dataDir, "backups");
         try { if (File.Exists(folderFile)) externalFolder = File.ReadAllText(folderFile).Trim(); } catch (Exception) { externalFolder = ""; }
         Directory.CreateDirectory(dataDir);
         Directory.CreateDirectory(backupDir);
@@ -52,7 +55,7 @@ internal static class MobileShop
         {
             if (ex.ErrorCode == 5)
             {
-                MessageBox.Show("Windows blocked the local server.\n\nRight-click MobileShop.exe and choose 'Run as administrator' once.", "Mobile Shop Manager");
+                MessageBox.Show("Windows blocked the local server.\n\nRight-click MobileShop.exe and choose 'Run as administrator' once.", "JAWAL PLUS");
                 return;
             }
             started = false; // port already in use: the software is already running
@@ -97,6 +100,88 @@ internal static class MobileShop
             lock (Lock) { ExternalCopy(true); }
             try { listener.Stop(); } catch (Exception) { }
         }
+    }
+
+    private static void WriteConfig(string dir)
+    {
+        try { File.WriteAllText(configFile, dir); } catch (Exception) { }
+    }
+
+    // The folder that holds the shop data. On the very first start the owner chooses it.
+    private static string ChooseDataDir(string root)
+    {
+        string saved = null;
+        try { if (File.Exists(configFile)) saved = File.ReadAllText(configFile).Trim(); } catch (Exception) { saved = null; }
+        if (!string.IsNullOrEmpty(saved))
+        {
+            try { Directory.CreateDirectory(saved); return saved; } catch (Exception) { }
+        }
+        string old = Path.Combine(root, "data");
+        if (File.Exists(Path.Combine(old, "db.bin"))) { WriteConfig(old); return old; } // data made by an earlier version stays where it is
+        string chosen = null;
+        using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+        {
+            dlg.Description = "Choose the folder where JAWAL PLUS will keep your shop data.\r\nFor example a folder on another drive or on a USB disk. You can change it later in Settings.";
+            dlg.ShowNewFolderButton = true;
+            dlg.SelectedPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath)) chosen = dlg.SelectedPath;
+        }
+        if (chosen == null) chosen = old;
+        else if (!File.Exists(Path.Combine(chosen, "db.bin")) && !string.Equals(Path.GetFileName(chosen.TrimEnd('\\')), "MobileShopData", StringComparison.OrdinalIgnoreCase))
+            chosen = Path.Combine(chosen, "MobileShopData");
+        Directory.CreateDirectory(chosen);
+        WriteConfig(chosen);
+        return chosen;
+    }
+
+    private static string PickFolder()
+    {
+        string result = "";
+        Thread t = new Thread(delegate ()
+        {
+            using (FolderBrowserDialog d = new FolderBrowserDialog())
+            {
+                d.Description = "Choose the folder where the shop data should be kept.";
+                d.ShowNewFolderButton = true;
+                if (d.ShowDialog() == DialogResult.OK) result = d.SelectedPath;
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        return result;
+    }
+
+    // returns "" when it worked (note holds the message), otherwise the error text
+    private static string SwitchDataDir(string target, out string note)
+    {
+        note = "";
+        try
+        {
+            if (string.IsNullOrEmpty(target) || !Path.IsPathRooted(target)) return "Type the full path, for example D:\\ShopData";
+            target = target.TrimEnd('\\');
+            if (string.Equals(Path.GetFullPath(target), Path.GetFullPath(dataDir), StringComparison.OrdinalIgnoreCase)) { note = "This folder is already in use."; return ""; }
+            if (!File.Exists(Path.Combine(target, "db.bin")) && !string.Equals(Path.GetFileName(target), "MobileShopData", StringComparison.OrdinalIgnoreCase)) target = Path.Combine(target, "MobileShopData");
+            Directory.CreateDirectory(target);
+            string probe = Path.Combine(target, "write-test.tmp");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            if (File.Exists(Path.Combine(target, "db.bin")))
+            {
+                note = "Existing shop data was found in that folder and is now in use.";
+            }
+            else
+            {
+                foreach (string f in Directory.GetFiles(dataDir, "*.bin")) File.Copy(f, Path.Combine(target, Path.GetFileName(f)), true);
+                note = "Your data was copied to the new folder: " + target;
+            }
+            WriteConfig(target);
+            dataDir = target;
+            backupDir = Path.Combine(dataDir, "backups");
+            Directory.CreateDirectory(backupDir);
+            return "";
+        }
+        catch (Exception ex) { return ex.Message; }
     }
 
     private static void OpenWindow(string url, string root)
@@ -174,6 +259,23 @@ internal static class MobileShop
                 }
                 string info = "{\"dir\":\"" + Esc(dataDir) + "\",\"size\":" + size + ",\"last\":\"" + last + "\"}";
                 Reply(ctx, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(info));
+                return;
+            }
+            if (path == "/pick-folder" && method == "POST")
+            {
+                string picked = PickFolder();
+                Reply(ctx, 200, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(picked));
+                return;
+            }
+            if (path == "/datadir" && method == "PUT")
+            {
+                string body2;
+                using (StreamReader sr2 = new StreamReader(ctx.Request.InputStream, Encoding.UTF8)) { body2 = sr2.ReadToEnd().Trim(); }
+                string note2;
+                string err;
+                lock (Lock) { err = SwitchDataDir(body2, out note2); }
+                string js = err == "" ? "{\"ok\":true,\"note\":\"" + Esc(note2) + "\",\"dir\":\"" + Esc(dataDir) + "\"}" : "{\"error\":\"" + Esc(err) + "\"}";
+                Reply(ctx, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(js));
                 return;
             }
             if (path == "/open-folder" && method == "POST")
